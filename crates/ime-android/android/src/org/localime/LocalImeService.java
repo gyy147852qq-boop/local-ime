@@ -4,6 +4,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -51,14 +52,37 @@ import java.util.List;
 public class LocalImeService extends InputMethodService {
     private static final String DATA_VERSION = "1";
 
-    // Gboard 浅色配色
-    private static final int C_BG = 0xFFF2F3F5;          // 键盘底色
-    private static final int C_KEY = 0xFFFFFFFF;         // 普通键
-    private static final int C_KEY_SPECIAL = 0xFFDCE0E6; // 功能键
-    private static final int C_KEY_ACCENT = 0xFFE65014;  // 强调键（回车）
-    private static final int C_TEXT = 0xFF1F1F1F;
-    private static final int C_TEXT_MUTED = 0xFF6B7280;
-    private static final int C_CAND_FIRST = 0xFFE65014;
+    // 配色（浅色为 Gboard 默认，暗色由 applyTheme 跟随系统切换）
+    private int C_BG = 0xFFF2F3F5;          // 键盘底色
+    private int C_KEY = 0xFFFFFFFF;         // 普通键
+    private int C_KEY_SPECIAL = 0xFFDCE0E6; // 功能键
+    private int C_KEY_ACCENT = 0xFFE65014;  // 强调键（回车）
+    private int C_TEXT = 0xFF1F1F1F;
+    private int C_TEXT_MUTED = 0xFF6B7280;
+    private int C_CAND_FIRST = 0xFFE65014;
+    private boolean isNightMode() {
+        int uiMode = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        return uiMode == Configuration.UI_MODE_NIGHT_YES;
+    }
+    private void applyTheme() {
+        if (isNightMode()) {
+            C_BG = 0xFF111214;
+            C_KEY = 0xFF2B2D32;
+            C_KEY_SPECIAL = 0xFF1C1E22;
+            C_KEY_ACCENT = 0xFFE65014;
+            C_TEXT = 0xFFECEDEF;
+            C_TEXT_MUTED = 0xFF9AA0A6;
+            C_CAND_FIRST = 0xFFFF8A50;
+        } else {
+            C_BG = 0xFFF2F3F5;
+            C_KEY = 0xFFFFFFFF;
+            C_KEY_SPECIAL = 0xFFDCE0E6;
+            C_KEY_ACCENT = 0xFFE65014;
+            C_TEXT = 0xFF1F1F1F;
+            C_TEXT_MUTED = 0xFF6B7280;
+            C_CAND_FIRST = 0xFFE65014;
+        }
+    }
 
     // 页面
     private static final int PAGE_ALPHA = 0;
@@ -219,8 +243,22 @@ public class LocalImeService extends InputMethodService {
 
     // ---------- 界面搭建 ----------
 
+    private boolean viewNight;
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        // 系统切换深浅色时，若键盘正在显示就按新配色重建
+        boolean night = (newConfig.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        if (night != viewNight && isInputViewShown()) {
+            viewNight = night;
+            setInputView(onCreateInputView());
+        }
+    }
+
     @Override
     public View onCreateInputView() {
+        applyTheme();
+        viewNight = isNightMode();
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(C_BG);

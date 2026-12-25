@@ -343,6 +343,12 @@ fn main() {
                             "esc" => 0x1B,
                             "back" => 0x08,
                             "tab" => 0x09,
+                            "," => 0xBC,
+                            "." => 0xBE,
+                            "=" => 0xBB,
+                            "-" => 0xBD,
+                            "pgup" => 0x21,
+                            "pgdn" => 0x22,
                             x if x.len() == 1 => x.chars().next().unwrap() as u16,
                             _ => continue,
                         };

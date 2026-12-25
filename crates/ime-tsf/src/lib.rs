@@ -21,6 +21,7 @@ use windows::Win32::Foundation::{
     CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_FAIL, LPARAM, POINT, RECT, WPARAM,
 };
 use windows::Win32::System::Com::{IClassFactory, IClassFactory_Impl};
+use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::TextServices::{
     IEnumTfDisplayAttributeInfo, ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl,
     ITfContext, ITfContextComposition, ITfDisplayAttributeInfo, ITfDisplayAttributeProvider,
@@ -44,6 +45,18 @@ const VK_BACK: u32 = 0x08;
 const VK_RETURN: u32 = 0x0D;
 const VK_ESCAPE: u32 = 0x1B;
 const VK_SPACE: u32 = 0x20;
+const VK_PRIOR: u32 = 0x21;
+const VK_NEXT: u32 = 0x22;
+const VK_OEM_COMMA: u32 = 0xBC;
+const VK_OEM_PERIOD: u32 = 0xBE;
+const VK_OEM_MINUS: u32 = 0xBD;
+const VK_OEM_PLUS: u32 = 0xBB;
+const PAGE_SIZE: usize = 9;
+
+/// Ctrl/Alt/Win/Shift 等修饰键是否按下（高位置 1）。
+fn mod_down(vk: u32) -> bool {
+    unsafe { (GetKeyState(vk as i32) as u16 & 0x8000) != 0 }
+}
 
 fn dbg(msg: impl AsRef<str>) {
     if std::env::var_os("LOCAL_IME_DEBUG").is_some() {
@@ -62,6 +75,8 @@ enum EditAction {
     Commit(String),
     /// 取消组字
     Cancel,
+    /// 未组字时直接插入文本（中文标点等）
+    Insert(String),
 }
 
 pub(crate) struct Inner {
@@ -73,6 +88,8 @@ pub(crate) struct Inner {
     /// 当前组字拼音（小写字母）。
     key: String,
     cands: Vec<Candidate>,
+    /// 候选分页（每页 9 个）
+    page: usize,
     context: Option<ITfContext>,
     composition: Option<ITfComposition>,
     popup: Option<CandidateWindow>,
@@ -88,6 +105,7 @@ impl Inner {
             engine: None,
             key: String::new(),
             cands: Vec::new(),
+            page: 0,
             context: None,
             composition: None,
             popup: None,
@@ -112,7 +130,8 @@ fn request_edit(inner: &Arc<Mutex<Inner>>, ctx: &ITfContext, action: EditAction)
 pub(crate) fn popup_clicked(inner_arc: &Arc<Mutex<Inner>>, idx: usize) {
     let (ctx, text) = {
         let mut inner = inner_arc.lock().unwrap();
-        let Some(c) = inner.cands.get(idx).cloned() else { return };
+        let real = inner.page * PAGE_SIZE + idx;
+        let Some(c) = inner.cands.get(real).cloned() else { return };
         if let Some(engine) = inner.engine.as_mut() {
             if let Err(e) = engine.learn(&c) {
                 eprintln!("[local-ime-tsf] 本地词频写入失败：{e}");
@@ -120,6 +139,7 @@ pub(crate) fn popup_clicked(inner_arc: &Arc<Mutex<Inner>>, idx: usize) {
         }
         inner.key.clear();
         inner.cands.clear();
+        inner.page = 0;
         (inner.context.clone(), c.text)
     };
     if let Some(ctx) = ctx {
@@ -208,14 +228,20 @@ impl ITfEditSession_Impl for EditSession_Impl {
                     None
                 };
                 // 独立候选窗：有候选就贴光标显示，否则隐藏。
-                let Inner { popup, cands, .. } = &mut *inner;
+                let Inner { popup, cands, page, .. } = &mut *inner;
                 if let Some(pw) = popup.as_mut() {
                     if cands.is_empty() {
                         pw.hide();
                     } else {
+                        let max_page = (cands.len() - 1) / PAGE_SIZE;
+                        if *page > max_page {
+                            *page = max_page;
+                        }
+                        let start = *page * PAGE_SIZE;
                         let items: Vec<String> = cands
                             .iter()
-                            .take(9)
+                            .skip(start)
+                            .take(PAGE_SIZE)
                             .enumerate()
                             .map(|(i, c)| format!("{}.{}", i + 1, c.text))
                             .collect();
@@ -240,6 +266,31 @@ impl ITfEditSession_Impl for EditSession_Impl {
                     p.hide();
                 }
                 finish(&mut inner.composition, ec, None)
+            }
+            EditAction::Insert(text) => {
+                let wtext = wide(text);
+                if let Some(p) = inner.popup.as_mut() {
+                    p.hide();
+                }
+                if let Some(ctx) = inner.context.clone() {
+                    match ctx.cast::<ITfInsertAtSelection>() {
+                        Ok(insert) => {
+                            // 先用 QUERYONLY 拿到选区范围，再用 SetText 写入（对齐已有组字路径）
+                            match unsafe { insert.InsertTextAtSelection(ec, TF_IAS_QUERYONLY, &[]) } {
+                                Ok(range) => {
+                                    if let Err(e) = unsafe { range.SetText(ec, 0, &wtext) } {
+                                        dbg(format!("标点 SetText 失败 {e}"));
+                                    } else {
+                                        dbg("Insert ok 标点已插入");
+                                    }
+                                }
+                                Err(e) => dbg(format!("InsertTextAtSelection 取范围失败 {e}")),
+                            }
+                        }
+                        Err(e) => dbg(format!("QI ITfInsertAtSelection 失败 {e}")),
+                    }
+                }
+                Ok(())
             }
         }
     }
@@ -360,11 +411,21 @@ impl TextService_Impl {
     fn wants_key(&self, vk: u32) -> bool {
         let inner = self.inner.lock().unwrap();
         let composing = !inner.key.is_empty();
+        let has_cands = !inner.cands.is_empty();
+        // Ctrl/Alt/Win 组合键（Ctrl+C、Ctrl+N、Alt+Tab、Win+…）一律不拦截
+        if mod_down(0x11) || mod_down(0x12) || mod_down(0x5B) || mod_down(0x5C) {
+            return false;
+        }
         match vk {
-            0x41..=0x5A => inner.engine.is_some(),
-            0x31..=0x39 => composing && !inner.cands.is_empty(),
+            // Shift+字母直接输入大写英文，不组拼音
+            0x41..=0x5A => inner.engine.is_some() && !mod_down(0x10),
+            0x31..=0x39 => composing && has_cands,
             VK_SPACE | VK_ESCAPE | VK_BACK => composing,
-            VK_RETURN => composing && !inner.cands.is_empty(),
+            VK_RETURN => composing && has_cands,
+            // 候选超过一页时：PageUp/PageDown 或 - / = 翻页
+            VK_PRIOR | VK_NEXT | VK_OEM_MINUS | VK_OEM_PLUS => composing && inner.cands.len() > PAGE_SIZE,
+            // 未组字且没按 Shift：逗号、句号转中文标点
+            VK_OEM_COMMA | VK_OEM_PERIOD => !composing && !mod_down(0x10),
             _ => false,
         }
     }
@@ -375,7 +436,7 @@ impl TextService_Impl {
             let mut inner = self.inner.lock().unwrap();
             let key = inner.key.clone();
             let cands = match inner.engine.as_mut() {
-                Some(engine) => engine.candidates(&key, "", 9),
+                Some(engine) => engine.candidates(&key, "", PAGE_SIZE * 5),
                 None => Vec::new(),
             };
             inner.cands = cands;
@@ -396,6 +457,7 @@ impl TextService_Impl {
             }
             inner.key.clear();
             inner.cands.clear();
+            inner.page = 0;
             inner.context = None;
             c.text
         };
@@ -407,6 +469,7 @@ impl TextService_Impl {
             let mut inner = self.inner.lock().unwrap();
             inner.key.clear();
             inner.cands.clear();
+            inner.page = 0;
             inner.context = None;
         }
         request_edit(&self.inner, ctx, EditAction::Cancel);
@@ -438,7 +501,11 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         }
         match vk {
             0x41..=0x5A => {
-                self.inner.lock().unwrap().key.push((b'a' + (vk as u8 - b'A')) as char);
+                {
+                    let mut inner = self.inner.lock().unwrap();
+                    inner.key.push((b'a' + (vk as u8 - b'A')) as char);
+                    inner.page = 0;
+                }
                 self.refresh(ctx);
             }
             VK_BACK => {
@@ -448,14 +515,46 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                     !inner.key.is_empty()
                 };
                 if still_composing {
+                    self.inner.lock().unwrap().page = 0;
                     self.refresh(ctx);
                 } else {
                     self.cancel(ctx);
                 }
             }
             0x31..=0x39 => {
-                let idx = (vk - 0x31) as usize;
+                let page = self.inner.lock().unwrap().page;
+                let idx = page * PAGE_SIZE + (vk - 0x31) as usize;
                 self.commit(ctx, idx);
+            }
+            VK_PRIOR | VK_OEM_MINUS => {
+                let changed = {
+                    let mut inner = self.inner.lock().unwrap();
+                    let old = inner.page;
+                    inner.page = inner.page.saturating_sub(1);
+                    inner.page != old
+                };
+                if changed {
+                    self.refresh(ctx);
+                }
+            }
+            VK_NEXT | VK_OEM_PLUS => {
+                let changed = {
+                    let mut inner = self.inner.lock().unwrap();
+                    let total = inner.cands.len();
+                    let old = inner.page;
+                    if (inner.page + 1) * PAGE_SIZE < total {
+                        inner.page += 1;
+                    }
+                    inner.page != old
+                };
+                if changed {
+                    self.refresh(ctx);
+                }
+            }
+            VK_OEM_COMMA | VK_OEM_PERIOD => {
+                let text = if vk == VK_OEM_COMMA { "，" } else { "。" };
+                self.inner.lock().unwrap().context = Some(ctx.clone());
+                request_edit(&self.inner, ctx, EditAction::Insert(text.to_string()));
             }
             VK_SPACE | VK_RETURN => {
                 self.commit(ctx, 0);
@@ -562,7 +661,8 @@ pub extern "system" fn DllUnregisterServer() -> HRESULT {
 fn register_profiles(add: bool) -> Result<()> {
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
     use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
-    use windows::Win32::UI::TextServices::{ITfCategoryMgr, ITfInputProcessorProfileMgr};
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
+use windows::Win32::UI::TextServices::{ITfCategoryMgr, ITfInputProcessorProfileMgr};
 
     // TSF 管理器对象的 CLSID（windows crate 未导出，按系统已知 GUID 创建）。
     const CLSID_TF_IP_PROFILES: GUID = GUID::from_u128(0x33C53A50_F456_4884_B049_85FD643ECFED);

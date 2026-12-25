@@ -133,6 +133,15 @@ D:\ime-target\release\ime-cli.exe --bench --data data
 - 验证结果（`LOCAL_IME_DEBUG=1` 可看详细日志）：`nihao` 逐键进入 `ITfKeyEventSink::OnKeyDown` → `StartComposition` + `SetText` 组字「n…nihao」→ 空格上屏「你好」；上屏后写入 `%LOCALAPPDATA%\local-ime\user_model.json` 本地词频（`你好` 计数递增）。共享桌面上其他自动化进程会偶发抢占焦点/注入杂键，重试即可得到干净结果（5 次中 3 次为「nihao → 你好」）。
 - 注意：DLL 已注册且常驻加载（TSF 会在 explorer/浏览器等进程加载文本服务类），重新编译后需先重命名旧 DLL 再生成；卸载用 `scripts\uninstall-tsf.ps1`。
 - 构建产物位置：`F:\ime-target`（D 盘曾写满，已将原 `D:\ime-target` 整体迁到 F 盘，构建时设 `CARGO_TARGET_DIR=F:\ime-target`）。
+## M2.5：Android 暗色模式 + Windows TSF 交互补齐
+
+- Android：键盘配色改为运行时跟随系统深浅色（`applyTheme()` 读取 `UI_MODE_NIGHT_MASK`，系统切换时 `onConfigurationChanged` 重建键盘）。暗色下底色 `#111214`、普通键 `#2B2D32`、功能键 `#1C1E22`、文字 `#ECEDEF`、首候选高亮 `#FF8A50`，回车保持橙色。真机（vivo V2352A）切到深色模式后键盘整体变暗、文字清晰，截图 `dist\android-真机-M2.5-暗色模式.png`。
+- Windows TSF（`crates/ime-tsf`）：
+  - 放行 Ctrl / Alt / Win 组合键（Ctrl+C、Ctrl+N、Alt+Tab 等不再被吞）；Shift+字母直接输出大写英文，不组拼音。
+  - 中文标点：未组字时按 `,` / `.` 直接上屏 `，` / `。`（Shift+标点仍为半角）。
+  - 候选翻页：一次取 45 个候选分 5 页，每页 9 个；`PageUp/PageDown` 或 `-` / `=` 翻页，数字 1–9 选当前页，候选窗同步刷新，点击候选窗也按当前页换算。
+- 隐藏窗口实测（`ime-tsf-harness`，屏幕外无弹窗）：`nihao`+空格 →「你好」；`,` `.` → 「你好，。」；`shi` 按 `=` 翻到第 2 页再按 `2` 上屏第 10 个候选「史」（不翻页按 `2` 为「时」）。
+
 ## 许可
 
 - 自有代码：MIT OR Apache-2.0
