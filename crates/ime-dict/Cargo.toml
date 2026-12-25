@@ -1,0 +1,14 @@
+[package]
+name = "ime-dict"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "把开放词库（明月拼音 + jieba 词频）编译成输入法二进制词典"
+
+[[bin]]
+name = "ime-dict"
+path = "src/main.rs"
+
+[dependencies]
+ime-core = { path = "../ime-core" }
+pinyin = "0.11"

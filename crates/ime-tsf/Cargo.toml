@@ -1,0 +1,25 @@
+[package]
+name = "ime-tsf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Windows Text Services Framework (TSF) 文本服务 DLL：把 ime-core 接到系统输入法框架（M1 骨架）"
+
+[lib]
+name = "ime_tsf"
+crate-type = ["cdylib"]
+
+[dependencies]
+ime-core = { path = "../ime-core" }
+windows-core = "0.61"
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_System_LibraryLoader",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_TextServices",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }

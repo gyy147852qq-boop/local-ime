@@ -1,0 +1,13 @@
+[package]
+name = "ime-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "本地输入法内核的命令行验证壳（M0）：交互打字、单键查询、整句测试与延迟基准"
+
+[[bin]]
+name = "ime-cli"
+path = "src/main.rs"
+
+[dependencies]
+ime-core = { path = "../ime-core" }

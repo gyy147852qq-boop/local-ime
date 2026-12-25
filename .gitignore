@@ -1,0 +1,7 @@
+target/
+android-build/
+userdata/
+*.tmp
+*.idsig
+*.pdb
+crates/ime-android/android/debug.keystore

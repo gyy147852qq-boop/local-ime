@@ -1,0 +1,13 @@
+[package]
+name = "ime-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "本地优先中文输入法内核：音节切分、词典、整句解码、可选神经重排、本地学习"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+chinese-ime-lm = "=0.2.1"
+sha2 = "0.10"
