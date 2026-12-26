@@ -51,6 +51,8 @@ const VK_OEM_COMMA: u32 = 0xBC;
 const VK_OEM_PERIOD: u32 = 0xBE;
 const VK_OEM_MINUS: u32 = 0xBD;
 const VK_OEM_PLUS: u32 = 0xBB;
+const VK_OEM_1: u32 = 0xBA; // ; :
+const VK_OEM_2: u32 = 0xBF; // / ?
 const PAGE_SIZE: usize = 9;
 
 /// Ctrl/Alt/Win/Shift 等修饰键是否按下（高位置 1）。
@@ -249,7 +251,9 @@ impl ITfEditSession_Impl for EditSession_Impl {
                             .as_ref()
                             .and_then(|r| caret_pos(&ctx, ec, r))
                             .unwrap_or((600, 400));
-                        pw.update(&items, x, y);
+                        let pages = (cands.len() + PAGE_SIZE - 1) / PAGE_SIZE;
+                        let label = if pages > 1 { Some(format!("‹ {}/{} ›", *page + 1, pages)) } else { None };
+                        pw.update(&items, label.as_deref(), x, y);
                     }
                 }
                 Ok(())
@@ -419,13 +423,15 @@ impl TextService_Impl {
         match vk {
             // Shift+字母直接输入大写英文，不组拼音
             0x41..=0x5A => inner.engine.is_some() && !mod_down(0x10),
-            0x31..=0x39 => composing && has_cands,
+            0x31..=0x39 => (composing && has_cands) || (vk == 0x31 && !composing && mod_down(0x10)),
             VK_SPACE | VK_ESCAPE | VK_BACK => composing,
             VK_RETURN => composing && has_cands,
             // 候选超过一页时：PageUp/PageDown 或 - / = 翻页
             VK_PRIOR | VK_NEXT | VK_OEM_MINUS | VK_OEM_PLUS => composing && inner.cands.len() > PAGE_SIZE,
             // 未组字且没按 Shift：逗号、句号转中文标点
             VK_OEM_COMMA | VK_OEM_PERIOD => !composing && !mod_down(0x10),
+            // 未组字：; : → ；：，/ ? → 、？
+            VK_OEM_1 | VK_OEM_2 => !composing,
             _ => false,
         }
     }
@@ -462,6 +468,12 @@ impl TextService_Impl {
             c.text
         };
         request_edit(&self.inner, ctx, EditAction::Commit(committed));
+    }
+
+    /// 未组字时直接上屏一段文本（中文标点）。
+    fn insert_text(&self, ctx: &ITfContext, text: &str) {
+        self.inner.lock().unwrap().context = Some(ctx.clone());
+        request_edit(&self.inner, ctx, EditAction::Insert(text.to_string()));
     }
 
     fn cancel(&self, ctx: &ITfContext) {
@@ -522,9 +534,23 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 }
             }
             0x31..=0x39 => {
-                let page = self.inner.lock().unwrap().page;
-                let idx = page * PAGE_SIZE + (vk - 0x31) as usize;
-                self.commit(ctx, idx);
+                let composing = !self.inner.lock().unwrap().key.is_empty();
+                if !composing {
+                    // 未组字时只有 Shift+1 会进来：输出全角感叹号
+                    self.insert_text(ctx, "！");
+                } else {
+                    let page = self.inner.lock().unwrap().page;
+                    let idx = page * PAGE_SIZE + (vk - 0x31) as usize;
+                    self.commit(ctx, idx);
+                }
+            }
+            VK_OEM_1 => {
+                let t = if mod_down(0x10) { "：" } else { "；" };
+                self.insert_text(ctx, t);
+            }
+            VK_OEM_2 => {
+                let t = if mod_down(0x10) { "？" } else { "、" };
+                self.insert_text(ctx, t);
             }
             VK_PRIOR | VK_OEM_MINUS => {
                 let changed = {
@@ -553,8 +579,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             }
             VK_OEM_COMMA | VK_OEM_PERIOD => {
                 let text = if vk == VK_OEM_COMMA { "，" } else { "。" };
-                self.inner.lock().unwrap().context = Some(ctx.clone());
-                request_edit(&self.inner, ctx, EditAction::Insert(text.to_string()));
+                self.insert_text(ctx, text);
             }
             VK_SPACE | VK_RETURN => {
                 self.commit(ctx, 0);

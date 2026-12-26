@@ -13,6 +13,7 @@ import android.inputmethodservice.InputMethodService;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.text.InputType;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
@@ -1068,6 +1069,22 @@ public class LocalImeService extends InputMethodService {
         page = PAGE_ALPHA;
         candExpanded = false;
         clearAll();
+        // 按输入框类型自适应：数字/电话/日期时间直接进数字符号页；密码/邮箱/网址直接用英文键盘
+        if (attribute != null) {
+            int cls = attribute.inputType & InputType.TYPE_MASK_CLASS;
+            int var = attribute.inputType & InputType.TYPE_MASK_VARIATION;
+            if (cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE
+                    || cls == InputType.TYPE_CLASS_DATETIME) {
+                page = PAGE_SYMBOL;
+            } else if (cls == InputType.TYPE_CLASS_TEXT && (var == InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    || var == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+                    || var == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                    || var == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+                    || var == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS
+                    || var == InputType.TYPE_TEXT_VARIATION_URI)) {
+                english = true;
+            }
+        }
         rebuildKeyboard();
     }
 

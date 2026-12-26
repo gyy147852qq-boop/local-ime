@@ -14,7 +14,7 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
     GetDC, GetTextExtentPoint32W, InvalidateRect, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
     CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DRAW_TEXT_FORMAT, DT_LEFT,
-    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HBRUSH, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS,
+    DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, HBRUSH, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS,
     PAINTSTRUCT, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -30,6 +30,7 @@ const FONT_NAME: PCWSTR = w!("Microsoft YaHei");
 const TEXT_COLOR: COLORREF = COLORREF(0x0020_201e); // RGB(30,30,30)
 const FIRST_COLOR: COLORREF = COLORREF(0x0014_50e6); // RGB(230,80,20)
 const BG_COLOR: COLORREF = COLORREF(0x00ff_ffff);
+const PAGE_COLOR: COLORREF = COLORREF(0x0088_8888); // 页码灰色
 
 const PAD_X: i32 = 10;
 const PAD_Y: i32 = 6;
@@ -41,6 +42,9 @@ struct PopupState {
     widths: Vec<i32>,
     /// 每个候选的点击热区（x0, x1），客户区坐标。
     ranges: Vec<(i32, i32)>,
+    /// 右下角页码提示（如 "1/5"），空则隐藏
+    page_label: Vec<u16>,
+    label_w: i32,
     font: HFONT,
     bg: HBRUSH,
     line_h: i32,
@@ -88,6 +92,19 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     );
                     let _ = DrawTextW(hdc, item.as_mut_slice(), &mut item_rc, flags);
                     x += state.widths.get(i).copied().unwrap_or(0) + GAP;
+                }
+                if !state.page_label.is_empty() {
+                    let _ = SetTextColor(hdc, PAGE_COLOR);
+                    let mut label_rc = RECT {
+                        left: x,
+                        top: PAD_Y,
+                        right: rc.right - PAD_X,
+                        bottom: rc.bottom - PAD_Y,
+                    };
+                    let flags = DRAW_TEXT_FORMAT(
+                        DT_RIGHT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_NOPREFIX.0,
+                    );
+                    let _ = DrawTextW(hdc, state.page_label.as_mut_slice(), &mut label_rc, flags);
                 }
             }
             let _ = EndPaint(hwnd, &ps);
@@ -172,6 +189,8 @@ impl CandidateWindow {
                 items: Vec::new(),
                 widths: Vec::new(),
                 ranges: Vec::new(),
+                page_label: Vec::new(),
+                label_w: 0,
                 font,
                 bg,
                 line_h: -FONT_HEIGHT,
@@ -182,8 +201,9 @@ impl CandidateWindow {
         }
     }
 
-    /// 更新候选内容并显示在 (x, y)（屏幕坐标，窗口左上角）。
-    pub fn update(&mut self, items: &[String], x: i32, y: i32) {
+
+        /// 更新候选内容并显示在 (x, y)（屏幕坐标，窗口左上角）；`page_label` 为 None 时不显示页码。
+    pub fn update(&mut self, items: &[String], page_label: Option<&str>, x: i32, y: i32) {
         unsafe {
             let ptr = windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(self.hwnd, GWLP_USERDATA)
                 as *mut PopupState;
@@ -192,6 +212,7 @@ impl CandidateWindow {
             }
             let state = &mut *ptr;
             state.items = items.iter().map(|s| s.encode_utf16().collect()).collect();
+            state.page_label = page_label.map(|s| s.encode_utf16().collect()).unwrap_or_default();
             state.widths.clear();
             let hdc = GetDC(Some(self.hwnd));
             let _ = SelectObject(hdc, HGDIOBJ(state.font.0));
@@ -212,6 +233,13 @@ impl CandidateWindow {
             }
             if !state.items.is_empty() {
                 total_w -= GAP;
+            }
+            state.label_w = 0;
+            if !state.page_label.is_empty() {
+                let mut size = SIZE::default();
+                let _ = GetTextExtentPoint32W(hdc, state.page_label.as_slice(), &mut size);
+                state.label_w = size.cx;
+                total_w += GAP * 2 + size.cx;
             }
             let _ = ReleaseDC(Some(self.hwnd), hdc);
             let h = max_h + PAD_Y * 2;

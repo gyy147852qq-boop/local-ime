@@ -190,6 +190,29 @@ unsafe fn edit_text() -> String {
     String::from_utf16_lossy(&buf[..end])
 }
 
+unsafe fn key_combo(mod_vk: u16, vk: u16) {
+    let send = |v: u16, up: bool| {
+        let scan = MapVirtualKeyW(v as u32, MAP_VIRTUAL_KEY_TYPE(0)) as u16;
+        let input = INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(v),
+                    wScan: scan,
+                    dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() },
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
+    };
+    send(mod_vk, false);
+    send(vk, false);
+    send(vk, true);
+    send(mod_vk, true);
+}
+
 unsafe fn key_press(vk: u16) {
     let scan = MapVirtualKeyW(vk as u32, MAP_VIRTUAL_KEY_TYPE(0)) as u16;
     let b = |up: bool| INPUT {
@@ -347,6 +370,9 @@ fn main() {
                             "." => 0xBE,
                             "=" => 0xBB,
                             "-" => 0xBD,
+                            ";" => 0xBA,
+                            "/" => 0xBF,
+                            "!" => 0xFFFF,
                             "pgup" => 0x21,
                             "pgdn" => 0x22,
                             x if x.len() == 1 => x.chars().next().unwrap() as u16,
@@ -356,7 +382,11 @@ fn main() {
                             println!("[harness] 抢前台失败，停止发键");
                             break;
                         }
-                        key_press(vk);
+                        if vk == 0xFFFF {
+                            key_combo(0x10, 0x31); // Shift+1
+                        } else {
+                            key_press(vk);
+                        }
                         thread::sleep(Duration::from_millis(300));
                     } else if let Some(ms) = step.strip_prefix("sleep:") {
                         thread::sleep(Duration::from_millis(ms.parse().unwrap_or(300)));
