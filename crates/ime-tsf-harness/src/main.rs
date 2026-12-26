@@ -190,6 +190,31 @@ unsafe fn edit_text() -> String {
     String::from_utf16_lossy(&buf[..end])
 }
 
+unsafe fn key_combo2(m1: u16, m2: u16, vk: u16) {
+    let send = |v: u16, up: bool| {
+        let scan = MapVirtualKeyW(v as u32, MAP_VIRTUAL_KEY_TYPE(0)) as u16;
+        let input = INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(v),
+                    wScan: scan,
+                    dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() },
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
+    };
+    send(m1, false);
+    send(m2, false);
+    send(vk, false);
+    send(vk, true);
+    send(m2, true);
+    send(m1, true);
+}
+
 unsafe fn key_combo(mod_vk: u16, vk: u16) {
     let send = |v: u16, up: bool| {
         let scan = MapVirtualKeyW(v as u32, MAP_VIRTUAL_KEY_TYPE(0)) as u16;
@@ -360,29 +385,39 @@ fn main() {
                             thread::sleep(Duration::from_millis(70));
                         }
                     } else if let Some(k) = step.strip_prefix("vk:") {
-                        let vk = match k {
-                            "space" => 0x20,
-                            "return" => 0x0D,
-                            "esc" => 0x1B,
-                            "back" => 0x08,
-                            "tab" => 0x09,
-                            "," => 0xBC,
-                            "." => 0xBE,
-                            "=" => 0xBB,
-                            "-" => 0xBD,
-                            ";" => 0xBA,
-                            "/" => 0xBF,
-                            "!" => 0xFFFF,
-                            "pgup" => 0x21,
-                            "pgdn" => 0x22,
-                            x if x.len() == 1 => x.chars().next().unwrap() as u16,
-                            _ => continue,
+                        let (mod_vk, vk) = if let Some(d) = k.strip_prefix("cs").and_then(|x| x.parse::<u16>().ok()) {
+                            (Some(0x1100u16), 0x30 + d) // Ctrl+Shift+数字
+                        } else if let Some(d) = k.strip_prefix("ctrl").and_then(|x| x.parse::<u16>().ok()) {
+                            (Some(0x11u16), 0x30 + d)
+                        } else {
+                            (None, match k {
+                                "space" => 0x20,
+                                "return" => 0x0D,
+                                "esc" => 0x1B,
+                                "back" => 0x08,
+                                "tab" => 0x09,
+                                "," => 0xBC,
+                                "." => 0xBE,
+                                "=" => 0xBB,
+                                "-" => 0xBD,
+                                ";" => 0xBA,
+                                "/" => 0xBF,
+                                "!" => 0xFFFF,
+                                "pgup" => 0x21,
+                                "pgdn" => 0x22,
+                                x if x.len() == 1 => x.chars().next().unwrap() as u16,
+                                _ => continue,
+                            })
                         };
                         if GetForegroundWindow() != hwnd && !grab_foreground(hwnd) {
                             println!("[harness] 抢前台失败，停止发键");
                             break;
                         }
-                        if vk == 0xFFFF {
+                        if mod_vk == Some(0x1100) {
+                            key_combo2(0x11, 0x10, vk);
+                        } else if let Some(m) = mod_vk {
+                            key_combo(m, vk);
+                        } else if vk == 0xFFFF {
                             key_combo(0x10, 0x31); // Shift+1
                         } else {
                             key_press(vk);

@@ -416,6 +416,14 @@ impl TextService_Impl {
         let inner = self.inner.lock().unwrap();
         let composing = !inner.key.is_empty();
         let has_cands = !inner.cands.is_empty();
+        // 组字时：Ctrl+数字 = 删除该候选，Ctrl+Shift+数字 = 固定该候选到首位
+        if composing && has_cands
+            && !mod_down(0x12) && !mod_down(0x5B) && !mod_down(0x5C)
+            && mod_down(0x11)
+            && (0x31..=0x39).contains(&vk)
+        {
+            return true;
+        }
         // Ctrl/Alt/Win 组合键（Ctrl+C、Ctrl+N、Alt+Tab、Win+…）一律不拦截
         if mod_down(0x11) || mod_down(0x12) || mod_down(0x5B) || mod_down(0x5C) {
             return false;
@@ -468,6 +476,36 @@ impl TextService_Impl {
             c.text
         };
         request_edit(&self.inner, ctx, EditAction::Commit(committed));
+    }
+
+    /// Ctrl+数字：删除当前页第 index 个候选（写入本地 blocked，以后不再出现）。
+    fn block_candidate(&self, ctx: &ITfContext, index: usize) {
+        {
+            let mut inner = self.inner.lock().unwrap();
+            let Some(c) = inner.cands.get(index).cloned() else { return };
+            if let Some(engine) = inner.engine.as_mut() {
+                if let Err(e) = engine.block(&c.text) {
+                    eprintln!("[local-ime-tsf] 删除候选写入失败：{e}");
+                }
+            }
+        }
+        self.refresh(ctx);
+    }
+
+    /// Ctrl+Shift+数字：把当前页第 index 个候选固定到当前拼音首位（写入本地 pinned）。
+    fn pin_candidate(&self, ctx: &ITfContext, index: usize) {
+        {
+            let mut inner = self.inner.lock().unwrap();
+            let Some(c) = inner.cands.get(index).cloned() else { return };
+            let key = inner.key.clone();
+            if let Some(engine) = inner.engine.as_mut() {
+                if let Err(e) = engine.pin(&key, &c.text) {
+                    eprintln!("[local-ime-tsf] 固定候选写入失败：{e}");
+                }
+            }
+            inner.page = 0;
+        }
+        self.refresh(ctx);
     }
 
     /// 未组字时直接上屏一段文本（中文标点）。
@@ -541,7 +579,15 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 } else {
                     let page = self.inner.lock().unwrap().page;
                     let idx = page * PAGE_SIZE + (vk - 0x31) as usize;
-                    self.commit(ctx, idx);
+                    if mod_down(0x11) {
+                        if mod_down(0x10) {
+                            self.pin_candidate(ctx, idx);
+                        } else {
+                            self.block_candidate(ctx, idx);
+                        }
+                    } else {
+                        self.commit(ctx, idx);
+                    }
                 }
             }
             VK_OEM_1 => {

@@ -126,6 +126,7 @@ public class LocalImeService extends InputMethodService {
     private boolean english = false;
     private boolean shift = false;      // 单次大写（英文模式或中文模式下敲一个大写英文）
     private boolean capsLock = false;   // 英文模式下双击 ⇧ 锁定大写
+    private boolean autoCap = false;    // 英文模式句首自动大写（普通文本框启用，密码/邮箱/网址不启用）
     private long lastShiftTap = 0;
     private boolean clipPending = false;
     private String clipText = "";
@@ -717,7 +718,7 @@ public class LocalImeService extends InputMethodService {
             pick(0);
         }
         english = !english;
-        shift = false;
+        shift = english && autoCap;
         capsLock = false;
         if (english) {
             page = PAGE_ALPHA;
@@ -737,7 +738,33 @@ public class LocalImeService extends InputMethodService {
         }
         clipPending = false;
         lastCommitWasSpace = false;
+        updateAutoCap(text);
         refreshUi();
+    }
+
+    /** 英文模式句首自动大写：上屏以 . ! ? 中文句末标点或换行结尾 → 下一字母大写；上屏字母数字 → 取消大写。 */
+    private void updateAutoCap(String text) {
+        if (!english || !autoCap || capsLock || text == null || text.isEmpty()) {
+            return;
+        }
+        char last = 0;
+        for (int i = text.length() - 1; i >= 0; i--) {
+            char c = text.charAt(i);
+            if (c != 32) {
+                last = c;
+                break;
+            }
+        }
+        if (last == 0) {
+            return;
+        }
+        boolean end = ".!?\u3002\uFF01\uFF1F\n".indexOf(last) >= 0;
+        boolean letterOrDigit = Character.isLetterOrDigit(last);
+        boolean want = end ? true : (letterOrDigit ? false : shift);
+        if (want != shift) {
+            shift = want;
+            rebuildKeyboard();
+        }
     }
 
     private void onPunct(String p) {
@@ -1070,19 +1097,26 @@ public class LocalImeService extends InputMethodService {
         candExpanded = false;
         clearAll();
         // 按输入框类型自适应：数字/电话/日期时间直接进数字符号页；密码/邮箱/网址直接用英文键盘
+        autoCap = false;
         if (attribute != null) {
             int cls = attribute.inputType & InputType.TYPE_MASK_CLASS;
             int var = attribute.inputType & InputType.TYPE_MASK_VARIATION;
             if (cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE
                     || cls == InputType.TYPE_CLASS_DATETIME) {
                 page = PAGE_SYMBOL;
-            } else if (cls == InputType.TYPE_CLASS_TEXT && (var == InputType.TYPE_TEXT_VARIATION_PASSWORD
-                    || var == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
-                    || var == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-                    || var == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
-                    || var == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS
-                    || var == InputType.TYPE_TEXT_VARIATION_URI)) {
-                english = true;
+            } else if (cls == InputType.TYPE_CLASS_TEXT) {
+                boolean secretOrAddress = var == InputType.TYPE_TEXT_VARIATION_PASSWORD
+                        || var == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+                        || var == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                        || var == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+                        || var == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS
+                        || var == InputType.TYPE_TEXT_VARIATION_URI;
+                if (secretOrAddress) {
+                    english = true;
+                } else {
+                    // 普通文本/多行文本：英文模式下句首自动大写
+                    autoCap = true;
+                }
             }
         }
         rebuildKeyboard();
